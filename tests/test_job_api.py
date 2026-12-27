@@ -16,8 +16,9 @@ main = importlib.import_module("enterprise_rag.main")
 
 
 def test_upload_creates_job_and_status_is_permission_protected(
-    monkeypatch,
+    monkeypatch, tmp_path,
 ) -> None:
+    monkeypatch.setattr(main, "UPLOAD_DIR", tmp_path)
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -86,6 +87,20 @@ def test_upload_creates_job_and_status_is_permission_protected(
             assert uploaded.json()["status"] == "pending"
             assert queued_job_ids == [job_id]
 
+            def upload_again(name, content, account=owner, headers=owner_headers):
+                return client.post(
+                    "/documents/upload", headers=headers,
+                    data={"knowledge_base_id": account["knowledge_bases"][0]["id"]},
+                    files={"file": (name, content, "text/plain")},
+                )
+
+            original = "后台任务测试文本。"
+            assert upload_again("copy.txt", original).status_code == 409
+            assert queued_job_ids == [job_id]
+            assert upload_again("sample.txt", original, outsider, outsider_headers).status_code == 202
+            assert len(list(tmp_path.iterdir())) == 2
+            assert upload_again("sample.txt", "另一份内容").status_code == 202
+
             forbidden = client.get(
                 f"/jobs/{job_id}",
                 headers=outsider_headers,
@@ -94,6 +109,11 @@ def test_upload_creates_job_and_status_is_permission_protected(
 
             with session_factory() as session:
                 mark_job_processing(session, job_id)
+                from enterprise_rag.document_service import upsert_document_record
+                upsert_document_record(
+                    session, knowledge_base_id, owner["user_id"], uploaded.json()["document_id"],
+                    "sample.txt", "sample.txt", "heading", 3,
+                )
                 mark_job_completed(
                     session=session,
                     job_id=job_id,
@@ -109,5 +129,9 @@ def test_upload_creates_job_and_status_is_permission_protected(
             assert status.status_code == 200
             assert status.json()["status"] == "completed"
             assert status.json()["chunk_count"] == 3
+            duplicate = upload_again("renamed.txt", original)
+            assert duplicate.status_code == 409
+            assert "sample.txt" in duplicate.json()["detail"]
+            assert len(queued_job_ids) == 3
     finally:
         app.dependency_overrides.clear()

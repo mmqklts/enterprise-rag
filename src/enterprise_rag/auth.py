@@ -100,6 +100,7 @@ def create_access_token(
     user_id: int,
     username: str,
     expires_minutes: int | None = None,
+    *, version: int = 0,
 ) -> str:
     now = int(time.time())
     lifetime = (
@@ -111,6 +112,7 @@ def create_access_token(
     payload = {
         "sub": str(user_id),
         "username": username,
+        "version": version,
         "iat": now,
         "exp": now + lifetime * 60,
     }

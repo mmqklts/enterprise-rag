@@ -1,7 +1,9 @@
-from sqlalchemy import select
+from datetime import datetime
+
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from enterprise_rag.models import DocumentRecord
+from enterprise_rag.models import DocumentRecord, IngestionJob, User
 
 
 def upsert_document_record(
@@ -46,14 +48,27 @@ def upsert_document_record(
 def list_document_records(
     session: Session,
     knowledge_base_id: int,
-) -> list[DocumentRecord]:
-    return list(
-        session.scalars(
-            select(DocumentRecord)
-            .where(DocumentRecord.knowledge_base_id == knowledge_base_id)
-            .order_by(DocumentRecord.created_at.desc())
+) -> list[tuple[DocumentRecord, str, datetime | None]]:
+    # Jobs record receipt time; document creation happens after parsing.
+    latest = (
+        select(IngestionJob.document_id, func.max(IngestionJob.id).label("job_id"))
+        .where(
+            IngestionJob.knowledge_base_id == knowledge_base_id,
+            IngestionJob.status == "completed",
         )
+        .group_by(IngestionJob.document_id)
+        .subquery()
     )
+    rows = session.execute(
+        select(DocumentRecord, User.username, IngestionJob.created_at)
+        .select_from(DocumentRecord)
+        .outerjoin(latest, latest.c.document_id == DocumentRecord.document_id)
+        .outerjoin(IngestionJob, IngestionJob.id == latest.c.job_id)
+        .join(User, User.id == func.coalesce(IngestionJob.created_by, DocumentRecord.created_by))
+        .where(DocumentRecord.knowledge_base_id == knowledge_base_id)
+        .order_by(func.coalesce(IngestionJob.created_at, DocumentRecord.created_at).desc(), DocumentRecord.id.desc())
+    )
+    return [(record, username, uploaded_at) for record, username, uploaded_at in rows]
 
 
 def get_document_record(

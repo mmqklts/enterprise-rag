@@ -1,5 +1,13 @@
 # Enterprise Knowledge Agent
 
+## 知页工作区
+
+使用 Docker Compose 时执行 `docker compose up --build`，完成迁移后打开 http://localhost:8000/app/ 。原页面仍位于根路径。
+
+本地开发时，在现有服务环境中执行 `alembic upgrade head`，启动 `uvicorn enterprise_rag.main:app --port 8000` 及原有入库 worker。进入 frontend 目录运行 `npm ci`、`npm run dev`，打开开发服务器的 /app/ 路径。也可执行 `npm run build` 后重启 FastAPI 直接提供新页面。
+
+会话按用户和知识库隔离，最近五轮截断后用于理解追问。完整回答、执行记录及引用快照保存在 PostgreSQL，删除原文不会清除已有会话快照。停止接收会断开浏览器连接，已发出的模型请求仍可能产生费用。
+
 基于 FastAPI 的企业知识库 Agent，支持 PDF、Markdown 和 TXT 文档入库。模型会根据问题动态调用混合检索、原文读取和文档列表工具，经过多步推理后返回带来源引用的答案。
 
 ## 功能

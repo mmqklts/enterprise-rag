@@ -1,0 +1,13 @@
+# Run the current checkout with the locally built dependency images.
+services:
+  migrate:
+    volumes:
+      - ./src:/app/src:ro
+      - ./migrations:/app/migrations:ro
+  app:
+    volumes:
+      - ./src:/app/src:ro
+      - ./frontend/dist:/app/frontend/dist:ro
+  worker:
+    volumes:
+      - ./src:/app/src:ro

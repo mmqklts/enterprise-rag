@@ -14,7 +14,7 @@ from enterprise_rag.knowledge_base_service import (
     remove_knowledge_base_member,
     update_knowledge_base_member_role,
 )
-from enterprise_rag.models import User
+from enterprise_rag.models import KnowledgeBaseMember, User
 from enterprise_rag.observability import audit_log
 from enterprise_rag.permissions import require_knowledge_base_access
 from enterprise_rag.rate_limit import enforce_rate_limit, env_int
@@ -155,6 +155,23 @@ def list_all(
         )
         for knowledge_base, role in knowledge_bases
     ]
+
+@router.get("/{knowledge_base_id}/members")
+def list_members(
+    knowledge_base_id: int,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[Session, Depends(get_db)],
+) -> list[KnowledgeBaseMemberResponse]:
+    require_knowledge_base_access(session, user.id, knowledge_base_id, {"owner"})
+    member = KnowledgeBaseMember
+    rows = session.execute(
+        select(member.id, member.knowledge_base_id, member.user_id, User.username, member.role)
+        .join(User, User.id == member.user_id)
+        .where(member.knowledge_base_id == knowledge_base_id)
+        .order_by(member.id)
+    )
+    return [KnowledgeBaseMemberResponse(**row) for row in rows.mappings()]
+
 
 @router.patch(
     "/{knowledge_base_id}/members/{user_id}",

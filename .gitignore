@@ -18,3 +18,6 @@ models/
 # Local service logs
 /agent_server.log
 /agent_server.err.log
+frontend/node_modules/
+frontend/dist/
+.pytest-workspace-*/

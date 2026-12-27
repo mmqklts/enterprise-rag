@@ -9,6 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from enterprise_rag.db import Base, get_db
 from enterprise_rag.document_service import upsert_document_record
+from enterprise_rag.models import IngestionJob
 
 main = importlib.import_module("enterprise_rag.main")
 
@@ -96,6 +97,26 @@ def test_document_list_and_delete_sync_file_and_vectors(
             )
             assert listed.status_code == 200
             assert listed.json()[0]["document_id"] == "doc-1"
+            assert listed.json()[0]["uploaded_by"] == "document-owner"
+            assert listed.json()[0]["uploaded_at"] is None
+            with session_factory() as session:
+                for k, uid, status in [
+                    (knowledge_base_id, owner["user_id"], "completed"),
+                    (knowledge_base_id, outsider["user_id"], "completed"),
+                    (knowledge_base_id, owner["user_id"], "failed"),
+                    (outsider["knowledge_bases"][0]["id"], owner["user_id"], "completed"),
+                ]:
+                    job = IngestionJob(knowledge_base_id=k, created_by=uid, status=status,
+                        filename="doc-1.txt", stored_path=str(stored_file), document_id="doc-1")
+                    session.add(job)
+                    session.flush()
+                    if uid == outsider["user_id"]:
+                        expected = job.created_at.isoformat()
+                session.commit()
+            rows = client.get(f"/knowledge-bases/{knowledge_base_id}/documents", headers=owner_headers).json()
+            assert len(rows) == 1
+            assert rows[0]["uploaded_by"] == "document-outsider"
+            assert rows[0]["uploaded_at"] == expected
 
             forbidden = client.get(
                 f"/knowledge-bases/{knowledge_base_id}/documents",

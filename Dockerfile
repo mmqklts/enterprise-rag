@@ -1,3 +1,10 @@
+FROM node:24-alpine AS web
+WORKDIR /web
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
 FROM python:3.12-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.10 /uv /uvx /bin/
@@ -22,6 +29,7 @@ COPY migrations ./migrations
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
 
 COPY static ./static
+COPY --from=web /web/dist ./frontend/dist
 
 EXPOSE 8000
 

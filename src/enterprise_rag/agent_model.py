@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any
 
 from enterprise_rag.agent import AgentModelResponse, AgentToolCall
@@ -23,6 +24,29 @@ class DeepSeekAgentModel:
             request["tool_choice"] = "auto"
 
         response = self._client.client.chat.completions.create(**request)
+        return self._parse(response)
+
+    def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        on_delta: Callable[[str], None],
+    ) -> AgentModelResponse:
+        with self._client.client.chat.completions.stream(
+            model=self._client.model,
+            messages=messages,
+            tools=tools,
+            tool_choice="auto",
+            temperature=0,
+            stream_options={"include_usage": True},
+        ) as events:
+            for event in events:
+                if event.type == "content.delta":
+                    on_delta(event.delta)
+            return self._parse(events.get_final_completion())
+
+    @staticmethod
+    def _parse(response: Any) -> AgentModelResponse:
         message = response.choices[0].message
         tool_calls = tuple(
             AgentToolCall(

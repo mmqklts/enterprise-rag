@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -14,6 +15,27 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from enterprise_rag.db import Base
+
+
+class ChatTurn(Base):
+    __tablename__ = "chat_turns"
+    __table_args__ = (
+        Index("ix_turn_owner", "user_id", "knowledge_base_id", "conversation_id"),
+        UniqueConstraint("conversation_id", "position", name="uq_turn_position"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(String(36))
+    position: Mapped[int]
+    knowledge_base_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge_bases.id", ondelete="CASCADE")
+    )
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    question: Mapped[str] = mapped_column(Text)
+    result: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
 
 
 class User(Base):
@@ -31,6 +53,9 @@ class User(Base):
         index=True,
     )
     password_hash: Mapped[str] = mapped_column(String(255))
+    auth_version: Mapped[int] = mapped_column(Integer, server_default="0")
+    recovery_digest: Mapped[str | None] = mapped_column(String(64))
+    recovery_until: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -107,6 +132,7 @@ class KnowledgeBaseMember(Base):
         back_populates="members",
     )
     user: Mapped[User] = relationship(back_populates="memberships")
+
 
 class IngestionJob(Base):
     __tablename__ = "ingestion_jobs"

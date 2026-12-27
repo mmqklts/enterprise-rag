@@ -82,9 +82,10 @@ def authenticate_user(
     username: str,
     password: str,
 ) -> User:
-    user = session.scalar(
-        select(User).where(User.username == username.strip())
-    )
+    identifier = username.strip()
+    user = session.scalar(select(User).where(
+        User.email == identifier.lower() if "@" in identifier else User.username == identifier
+    ))
     if user is None or not verify_password(password, user.password_hash):
         raise AuthenticationError("用户名或密码错误")
 

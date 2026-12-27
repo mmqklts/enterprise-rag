@@ -20,6 +20,7 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from enterprise_rag.agent import KnowledgeAgent
@@ -27,6 +28,7 @@ from enterprise_rag.agent_model import DeepSeekAgentModel
 from enterprise_rag.auth_routes import get_current_user
 from enterprise_rag.auth_routes import router as auth_router
 from enterprise_rag.bm25_retriever import BM25Retriever
+from enterprise_rag.conversations import router as conversation_router
 from enterprise_rag.db import get_db
 from enterprise_rag.document_service import (
     delete_document_record,
@@ -51,7 +53,7 @@ from enterprise_rag.knowledge_base_routes import (
     router as knowledge_base_router,
 )
 from enterprise_rag.llm_client import DeepSeekClient
-from enterprise_rag.models import User
+from enterprise_rag.models import DocumentRecord, IngestionJob, KnowledgeBase, User
 from enterprise_rag.observability import (
     RequestLoggingMiddleware,
     audit_log,
@@ -118,6 +120,8 @@ class AgentChatResponse(BaseModel):
 
 
 class DocumentResponse(BaseModel):
+    uploaded_by: str
+    uploaded_at: datetime | None
     knowledge_base_id: int
     document_id: str
     filename: str
@@ -136,10 +140,14 @@ app.add_middleware(RequestLoggingMiddleware)
 app.include_router(auth_router)
 app.include_router(knowledge_base_router)
 app.include_router(job_router)
+app.include_router(conversation_router)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 STATIC_DIR = PROJECT_ROOT / "static"
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+workspace = PROJECT_ROOT / "frontend" / "dist"
+if workspace.is_dir():
+    app.mount("/app", StaticFiles(directory=workspace, html=True), name="workspace")
 
 
 @app.get("/", include_in_schema=False)
@@ -408,9 +416,32 @@ async def upload_document(
         raise HTTPException(status_code=413, detail="文件不能超过 20MB")
 
     document_id = sha256(content).hexdigest()
+    # Serialize the duplicate check and job creation within this knowledge base.
+    session.execute(
+        select(KnowledgeBase.id)
+        .where(KnowledgeBase.id == knowledge_base_id)
+        .with_for_update()
+    )
+    pending = session.scalar(
+        select(IngestionJob.filename).where(
+            IngestionJob.knowledge_base_id == knowledge_base_id,
+            IngestionJob.document_id == document_id,
+            IngestionJob.status.in_(("pending", "processing")),
+        )
+    )
+    existing = session.scalar(
+        select(DocumentRecord.filename).where(
+            DocumentRecord.knowledge_base_id == knowledge_base_id,
+            DocumentRecord.document_id == document_id,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(409, f"已上传过，内容与「{existing}」相同，已跳过")
+    if pending is not None:
+        raise HTTPException(409, f"相同内容「{pending}」正在入库，已跳过")
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-    destination = UPLOAD_DIR / f"{document_id}{suffix}"
+    destination = UPLOAD_DIR / f"{knowledge_base_id}-{document_id}{suffix}"
     destination.write_bytes(content)
 
     job = create_ingestion_job(
@@ -464,6 +495,8 @@ def list_documents(
     records = list_document_records(session, knowledge_base_id)
     return [
         DocumentResponse(
+            uploaded_by=username,
+            uploaded_at=uploaded_at,
             knowledge_base_id=record.knowledge_base_id,
             document_id=record.document_id,
             filename=record.filename,
@@ -472,7 +505,7 @@ def list_documents(
             created_at=record.created_at,
             updated_at=record.updated_at,
         )
-        for record in records
+        for record, username, uploaded_at in records
     ]
 
 

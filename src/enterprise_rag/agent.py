@@ -206,6 +206,9 @@ class KnowledgeAgent:
         question: str,
         limit: int = 5,
         knowledge_base_id: str = "default",
+        history: list[dict[str, str]] | None = None,
+        on_step: Callable[[AgentStep], None] | None = None,
+        on_delta: Callable[[str], None] | None = None,
     ) -> AgentResult:
         started_at = time.perf_counter()
 
@@ -227,6 +230,17 @@ class KnowledgeAgent:
         tools = self._build_tools(context)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
+            *(
+                [
+                    {
+                        "role": "system",
+                        "content": "历史对话仅用于理解指代。每轮重新检索，引用仅使用本轮工具结果。",
+                    },
+                    *history,
+                ]
+                if history
+                else []
+            ),
             {"role": "user", "content": question},
         ]
         trace: list[AgentStep] = []
@@ -237,7 +251,11 @@ class KnowledgeAgent:
         stop_reason = "completed"
 
         for step in range(1, self.max_steps + 1):
-            response = self.model.complete(messages, TOOL_SCHEMAS)
+            stream = getattr(self.model, "stream", None)
+            if on_delta and has_tool_evidence and stream:
+                response = stream(messages, TOOL_SCHEMAS, on_delta)
+            else:
+                response = self.model.complete(messages, TOOL_SCHEMAS)
             usage.add(response)
             messages.append(response.message)
 
@@ -296,6 +314,8 @@ class KnowledgeAgent:
                         duration_ms=round(duration_ms, 2),
                     )
                 )
+                if on_step:
+                    on_step(trace[-1])
                 messages.append(
                     {
                         "role": "tool",
@@ -328,8 +348,7 @@ class KnowledgeAgent:
 
             if not visible_sources:
                 visible_sources = [
-                    context.sources[source_id]
-                    for source_id in sorted(context.sources)
+                    context.sources[source_id] for source_id in sorted(context.sources)
                 ]
 
         if not answer:
@@ -597,17 +616,8 @@ class KnowledgeAgent:
         answer: str,
         sources: dict[int, Source],
     ) -> tuple[str, list[int]]:
-        cited_ids = sorted(
-            {
-                int(match)
-                for match in CITATION_PATTERN.findall(answer)
-            }
-        )
-        valid_ids = [
-            source_id
-            for source_id in cited_ids
-            if source_id in sources
-        ]
+        cited_ids = sorted({int(match) for match in CITATION_PATTERN.findall(answer)})
+        valid_ids = [source_id for source_id in cited_ids if source_id in sources]
 
         if not cited_ids:
             return "missing", []

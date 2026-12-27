@@ -1,14 +1,17 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from enterprise_rag import recovery
 from enterprise_rag.auth import (
     AuthError,
     create_access_token,
     decode_access_token,
+    verify_password,
 )
 from enterprise_rag.auth_service import (
     AuthenticationError,
@@ -41,7 +44,7 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(min_length=1, max_length=64)
+    username: str = Field(min_length=1, max_length=255)
     password: str = Field(min_length=1, max_length=128)
 
 
@@ -84,6 +87,8 @@ def get_current_user(
     user = session.get(User, int(payload["sub"]))
     if user is None:
         raise HTTPException(status_code=401, detail="用户不存在")
+    if payload.get("version", 0) != user.auth_version:
+        raise HTTPException(status_code=401, detail="密码已变更，请重新登录")
     return user
 
 
@@ -93,7 +98,9 @@ def _auth_response(
 ) -> AuthResponse:
     knowledge_bases = list_user_knowledge_bases(session, user.id)
     return AuthResponse(
-        access_token=create_access_token(user.id, user.username),
+        access_token=create_access_token(
+            user.id, user.username, version=user.auth_version
+        ),
         user_id=user.id,
         username=user.username,
         knowledge_bases=[
@@ -180,6 +187,78 @@ def login(
         actor_user_id=user.id,
     )
     return _auth_response(session, user)
+
+
+class CurrentPassword(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+
+
+class ChangePassword(CurrentPassword):
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class ResetPassword(BaseModel):
+    username: str = Field(min_length=1, max_length=255)
+    code: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+DB = Annotated[Session, Depends(get_db)]
+Current = Annotated[User, Depends(get_current_user)]
+
+
+def check_password(request: Request, user: User, password: str):
+    enforce_rate_limit(
+        request,
+        bucket="password-check",
+        limit=6,
+        window_seconds=300,
+        subject=f"user:{user.id}",
+    )
+    if not verify_password(password, user.password_hash):
+        raise HTTPException(400, "当前密码不正确")
+
+
+@router.post("/recovery-code")
+def create_code(
+    payload: CurrentPassword,
+    request: Request,
+    response: Response,
+    user: Current,
+    session: DB,
+):
+    check_password(request, user, payload.current_password)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return {"code": recovery.issue(session, user)}
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/change-password", status_code=204)
+def change_password(
+    payload: ChangePassword, request: Request, user: Current, session: DB
+) -> None:
+    check_password(request, user, payload.current_password)
+    if payload.current_password == payload.new_password:
+        raise HTTPException(400, "新密码不能与当前密码相同")
+    if not recovery.replace_password(session, user, payload.new_password):
+        raise HTTPException(409, "账号状态已改变，请重新登录")
+
+
+@router.post("/reset-password", status_code=204)
+def reset_password(payload: ResetPassword, request: Request, session: DB) -> None:
+    enforce_rate_limit(request, bucket="password-reset", limit=10, window_seconds=300)
+    name = payload.username.strip()
+    user = session.scalar(
+        select(User).where(
+            User.email == name.lower() if "@" in name else User.username == name
+        )
+    )
+    if not user or not recovery.replace_password(
+        session, user, payload.new_password, payload.code.strip()
+    ):
+        raise HTTPException(400, "账号或恢复码无效，或恢复码已过期")
 
 
 @router.get("/me", response_model=CurrentUserResponse)
